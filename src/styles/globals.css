@@ -1,0 +1,163 @@
+@import "tailwindcss";
+
+/*
+ * Design Tokens — Deep Navy Accent + Monochrome Palette
+ *
+ * Accent base: #0f2738 (deep navy)
+ * Accent scale: 100–900 from light tint to deep navy
+ *
+ * Backgrounds:  Light #FAFAFA / Dark #0A0A0A
+ * Surface:      Light #FFFFFF / Dark #141414
+ * Text Primary: Light #171717 / Dark #EDEDED
+ * Text Muted:   Light #525252 / Dark #A3A3A3
+ * Border:       Light #E5E5E5 / Dark #262626
+ *
+ * Spacing base: 4px
+ * Max prose: 720px  |  Max page: 1024px  |  Max outer: 1280px
+ */
+
+@theme {
+  /* ── Accent palette derived from #0f2738 ── */
+  --color-accent-50: #edf5fa;
+  --color-accent-100: #d4eaf7;
+  --color-accent-200: #a8d4ef;
+  --color-accent-300: #6db8e3;
+  --color-accent-400: #3b9fd4;
+  --color-accent-500: #1d7aad;
+  --color-accent-600: #165f8a;
+  --color-accent-700: #164e6e;
+  --color-accent-800: #0f3a54;
+  --color-accent-900: #0f2738;
+  --color-accent-950: #091a27;
+
+  /* ── Neutral surface tokens ── */
+  --color-surface: #ffffff;
+  --color-surface-dark: #141414;
+  --color-bg: #fafafa;
+  --color-bg-dark: #0a0a0a;
+  --color-text-primary: #171717;
+  --color-text-primary-dark: #ededed;
+  --color-text-muted: #525252;
+  --color-text-muted-dark: #a3a3a3;
+  --color-border: #e5e5e5;
+  --color-border-dark: #262626;
+
+  /* ── Fonts ── */
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
+}
+
+/* ══════════════════════════════════════════════════════
+   Scroll-triggered animations — respects reduced motion
+   ══════════════════════════════════════════════════════ */
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Elements start hidden, animate when .is-visible is added by IntersectionObserver */
+.animate-on-scroll {
+  opacity: 0;
+  transform: translateY(24px);
+  transition: opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-on-scroll.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Stagger delay utilities for cascading card/item reveals */
+.stagger-1 { transition-delay: 0ms; }
+.stagger-2 { transition-delay: 100ms; }
+.stagger-3 { transition-delay: 200ms; }
+.stagger-4 { transition-delay: 300ms; }
+.stagger-5 { transition-delay: 400ms; }
+.stagger-6 { transition-delay: 500ms; }
+
+/* Disable all motion for users who prefer reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .animate-on-scroll {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
+
+/* ══════════════════════════════════════════════════════
+   Skip navigation link — visible only on keyboard focus
+   ══════════════════════════════════════════════════════ */
+.skip-nav {
+  position: absolute;
+  top: -100%;
+  left: 0;
+  z-index: 100;
+  padding: 0.75rem 1.5rem;
+  background: var(--color-accent-700);
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+  transition: top 0.15s ease;
+}
+
+.skip-nav:focus {
+  top: 0;
+}
+
+/* Dark mode: system preference by default, manual override via class */
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    color-scheme: dark;
+  }
+}
+
+:root.dark {
+  color-scheme: dark;
+}
+
+/* Focus indicator — visible on keyboard navigation */
+*:focus-visible {
+  outline: 2px solid var(--color-accent-500);
+  outline-offset: 2px;
+}
+
+/* Smooth scroll for anchor links, respects reduced motion */
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+/* Base body styles */
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ══════════════════════════════════════════════════════
+   Selection highlight — accent tinted
+   ══════════════════════════════════════════════════════ */
+::selection {
+  background-color: var(--color-accent-200);
+  color: var(--color-accent-900);
+}
+
+:root.dark ::selection {
+  background-color: var(--color-accent-800);
+  color: var(--color-accent-100);
+}

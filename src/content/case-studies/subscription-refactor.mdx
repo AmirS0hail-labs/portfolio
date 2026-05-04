@@ -1,0 +1,220 @@
+## Context
+
+Our SaaS platform's subscription system was built early in the company's life — a monolithic billing module tightly coupled to the user model, with direct Stripe API calls scattered across controllers. As the product grew, this architecture became a liability:
+
+- **Churn was high**: failed payments weren't retried intelligently, and users received no proactive communication about billing issues.
+- **Developer velocity suffered**: any change to billing logic required touching 4+ files across unrelated modules.
+- **Support burden**: ~40% of support tickets were billing-related (failed charges, plan confusion, upgrade/downgrade bugs).
+
+The business goal was clear: reduce involuntary churn and improve the subscription experience to directly impact retention.
+
+## Role
+
+I served as **Lead Engineer** on a 3-person team (myself + 1 backend engineer + 1 frontend engineer). I was responsible for:
+
+- Architecting the new billing pipeline
+- Making key technical trade-off decisions
+- Coordinating with Product and Customer Success for requirements
+- Code reviewing all PRs and mentoring juniors on the team
+- Owning the rollout plan (feature flags, staged migration)
+
+## Process
+
+Our process followed a structured approach that I advocate for on all complex projects:
+
+### Discovery (Week 1–2)
+
+- Audited the existing billing codebase — mapped all Stripe integration points (12 separate files touching the API)
+- Analyzed 6 months of support tickets to categorize billing issues
+- Interviewed Customer Success to understand the most painful user-facing problems
+- Pulled churn data from our analytics pipeline: 18% of churned users had at least one failed payment in the prior 30 days
+
+### Design (Week 3)
+
+- Proposed a **service-oriented architecture** that encapsulated all billing logic into a single `SubscriptionService` module
+- Designed a retry strategy using exponential backoff for failed payments
+- Created an event-driven webhook handler to process Stripe events reliably
+- Drafted an RFC and circulated it for team review — incorporated feedback on edge cases (mid-cycle plan changes, proration)
+
+### Architecture Decision
+
+The key architectural question: **Do we build a separate billing microservice, or refactor within the monolith?**
+
+| Option | Pros | Cons |
+|--------|------|------|
+| Microservice | Clean separation, independent deployment | Operational complexity, network overhead, premature for team size |
+| Monolith refactor | Faster to ship, simpler ops, team familiar with codebase | Coupling risk if not well-bounded |
+
+**Decision**: Refactor within the monolith using a **bounded context** pattern — a dedicated module with a clear public API and no direct database access outside its own tables. This gave us the conceptual benefits of a service boundary without the operational overhead of a separate deployment.
+
+## Decisions & Trade-offs
+
+### Trade-off 1: Webhook idempotency
+
+Stripe can send duplicate webhook events. We chose to implement **idempotency keys** stored in a dedicated `webhook_events` table, checking for duplicates before processing. This added ~5ms latency per webhook but eliminated the data corruption from duplicate charges that had caused 3 incidents in the prior quarter.
+
+### Trade-off 2: Migration strategy
+
+Rather than a "big bang" migration, we used **feature flags** to gradually route users to the new billing pipeline:
+
+- Week 1: 5% of new signups
+- Week 2: 25% of new signups + internal team
+- Week 3: 100% of new signups
+- Week 4: Migrated existing subscribers in batches of 1,000/day
+
+This extended the timeline by ~2 weeks but eliminated the risk of a full-platform billing outage.
+
+### Trade-off 3: Retry strategy
+
+We evaluated three retry approaches for failed payments:
+
+1. **Fixed interval** (retry every 24h) — simple but suboptimal
+2. **Exponential backoff** (1h → 4h → 12h → 24h → 72h) — better recovery rate
+3. **Smart retry** (ML-based optimal timing) — best in theory, high complexity
+
+We chose **exponential backoff** as the pragmatic middle ground — significantly better than fixed interval, shippable in our timeline, and easy to swap for smart retry later.
+
+## Implementation
+
+The core of the refactored billing system is the `SubscriptionService` — a single entry point for all subscription operations:
+
+```ruby
+# app/services/subscription_service.rb
+#
+# Encapsulates all subscription lifecycle operations.
+# External callers should ONLY interact with subscriptions through this service.
+# Direct Stripe API calls outside this module are prohibited by linting rules.
+
+class SubscriptionService
+  class << self
+    # Creates a new subscription for a user.
+    # Handles Stripe customer creation, payment method attachment,
+    # and subscription initialization in a single transaction.
+    #
+    # @param user [User] the subscribing user
+    # @param plan [Plan] the selected plan
+    # @param payment_method_id [String] Stripe payment method ID
+    # @return [Subscription] the created subscription record
+    def create(user:, plan:, payment_method_id:)
+      ActiveRecord::Base.transaction do
+        customer = find_or_create_stripe_customer(user)
+        attach_payment_method(customer, payment_method_id)
+
+        stripe_sub = Stripe::Subscription.create(
+          customer: customer.id,
+          items: [{ price: plan.stripe_price_id }],
+          payment_behavior: "default_incomplete",
+          expand: ["latest_invoice.payment_intent"]
+        )
+
+        Subscription.create!(
+          user: user,
+          plan: plan,
+          stripe_subscription_id: stripe_sub.id,
+          status: stripe_sub.status,
+          current_period_end: Time.at(stripe_sub.current_period_end)
+        )
+      end
+    end
+
+    # Handles failed payment retry with exponential backoff.
+    # Called by the webhook handler when a payment fails.
+    #
+    # @param subscription [Subscription] the affected subscription
+    # @param attempt [Integer] retry attempt number (1-indexed)
+    def handle_payment_failure(subscription:, attempt:)
+      delay = backoff_delay(attempt)
+
+      if attempt <= MAX_RETRIES
+        PaymentRetryJob.set(wait: delay).perform_later(
+          subscription_id: subscription.id,
+          attempt: attempt + 1
+        )
+        NotificationService.payment_failing(subscription, next_retry: delay)
+      else
+        subscription.update!(status: :past_due)
+        NotificationService.payment_failed_final(subscription)
+      end
+    end
+
+    private
+
+    MAX_RETRIES = 5
+
+    # Exponential backoff: 1h, 4h, 12h, 24h, 72h
+    def backoff_delay(attempt)
+      [1, 4, 12, 24, 72][attempt - 1].hours
+    end
+  end
+end
+```
+
+On the frontend, we built a new billing dashboard component that gave users visibility into their subscription status and payment history:
+
+```tsx
+// components/BillingDashboard.tsx
+//
+// Displays current subscription status, next billing date,
+// and payment retry status for users with failing payments.
+// Uses SWR for real-time status updates without full page reloads.
+
+import useSWR from "swr";
+
+interface SubscriptionStatus {
+  plan: string;
+  status: "active" | "past_due" | "incomplete";
+  currentPeriodEnd: string;
+  retryScheduled?: string;
+}
+
+export function BillingDashboard({ userId }: { userId: string }) {
+  const { data, error } = useSWR<SubscriptionStatus>(
+    `/api/subscriptions/${userId}/status`
+  );
+
+  if (error) return <BillingError />;
+  if (!data) return <BillingSkeleton />;
+
+  return (
+    <div className="billing-dashboard">
+      <StatusBadge status={data.status} />
+      <PlanDetails plan={data.plan} periodEnd={data.currentPeriodEnd} />
+      {data.status === "past_due" && (
+        <RetryNotice nextRetry={data.retryScheduled} />
+      )}
+    </div>
+  );
+}
+```
+
+## Measurement
+
+The refactor delivered measurable improvements across every target metric:
+
+| Metric | Before | After | Change |
+|--------|--------|-------|--------|
+| User retention (30-day) | 74% | 96% | **+22 percentage points** |
+| Billing-related support tickets | ~120/month | ~48/month | **−60%** |
+| Payment processing time | 4.2s avg | 1.4s avg | **3× faster** |
+| Failed payment recovery rate | 12% | 67% | **+55 pp** |
+| P0 billing incidents (quarterly) | 3 | 0 | **Eliminated** |
+
+The +22% retention lift was the headline metric — attributed primarily to:
+1. Proactive retry logic recovering 67% of failed payments automatically
+2. Clear user-facing billing status reducing confusion-driven cancellations
+3. Faster payment processing eliminating timeout-related failures
+
+## Learnings
+
+**What worked well:**
+- The bounded-context approach let us refactor incrementally without disrupting the rest of the app
+- Feature flags were critical — we caught 2 edge cases in the 5% rollout that would have affected all users in a big-bang deploy
+- Writing the RFC upfront saved ~1 week of rework by catching misaligned assumptions early
+
+**What I'd do differently:**
+- Start with better observability — we should have instrumented the old system more thoroughly before starting, which would have given us a cleaner before/after comparison
+- Invest earlier in contract tests between the service and its callers, rather than relying on integration tests alone
+- The webhook handler should have been a separate worker process from the start (we moved it later)
+
+**Leadership takeaway:**
+This project strengthened my conviction that **process is the multiplier**. The RFC review caught real bugs. The staged rollout prevented real incidents. The upfront discovery phase ensured we solved the actual problem (involuntary churn from failed payments) rather than the perceived problem (confusing pricing page).
